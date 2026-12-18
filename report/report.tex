@@ -1,0 +1,477 @@
+\documentclass[journal]{IEEEtran}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{cite}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\DeclareMathOperator{\soft}{soft}
+\DeclareMathOperator{\clip}{clip}
+\DeclareMathOperator{\shrink}{shrink}
+\DeclareMathOperator{\prox}{prox}
+\DeclareMathOperator{\rank}{rank}
+\DeclareMathOperator{\range}{range}
+\DeclareMathOperator{\Gap}{Gap}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\sign}{sign}
+\newcommand{\T}{^{\top}}
+\newcommand{\Pset}{\mathcal{P}}
+\newcommand{\Sset}{\mathcal{S}}
+\newcommand{\Dual}{\mathcal{D}}
+\newtheorem{lemma}{Lemma}
+\newtheorem{proposition}{Proposition}
+\newtheorem{theorem}{Theorem}
+
+\begin{document}
+
+\title{Task fMRI Mapping with Noise-Weighted L1 and Total Variation Regularization: ADMM and PDHG}
+\author{Xueting Liu, Jalen Xu, and Yupeng Zhou}
+\maketitle
+
+\begin{abstract}
+The general linear model (GLM) estimates a task fMRI effect map one voxel at a time, and the resulting maps are noisy. Adding L1 and total variation (TV) penalties gives sparse and spatially coherent maps, but it makes the objective non-differentiable and couples all voxels, so the convergence theorem of gradient descent no longer applies and it becomes unclear when to stop an iterative solver. In this report we apply two established splitting methods, ADMM and PDHG, to a noise-weighted L1+TV problem in which each voxel is weighted by the inverse of its noise variance, and we analyze and test them for this problem. We show that the problem has a unique solution and derive a duality gap that bounds the error of any candidate map, which gives both methods a common stopping rule. We explain why gradient descent fails at the kinks of the penalties, prove convergence of both methods with arguments that replace the descent lemma by the monotonicity of the subdifferential, and predict the observed linear rate of ADMM from the Jacobian of its iteration. On a synthetic problem ADMM and PDHG reach a relative error of $10^{-6}$ within 500 iterations, which none of nine gradient-type runs reaches within 20,000, and the predicted rate matches the observed one to within 12\%. On a public auditory dataset both methods compute the same map, and the noise weights raise the fraction of the strongest voxels that fall in a reference map of auditory cortex from 19\% to 67\%, at the cost of about 1.8 times as many iterations.
+\end{abstract}
+
+\section{Introduction}
+Task fMRI records the blood oxygenation level dependent (BOLD) signal in every voxel while a subject performs a task, and the general linear model (GLM)~\cite{friston1994} estimates how strongly each voxel responds. Because the GLM fits each voxel on its own, its map $\beta\in\mathbb{R}^V$ over $V$ voxels is noisy. A natural remedy is to add an L1 penalty, which sets small effects exactly to zero~\cite{tibshirani1996}, and a total variation (TV) penalty, which keeps neighboring effects equal unless the data call for a jump~\cite{rudin1992}. TV and its combination with L1 have been used in fMRI mainly for predictive models that decode behavior from brain images~\cite{michel2011,gramfort2013}, where they produce spatially structured weight maps, and here we use the same penalties to regularize the GLM effect map itself. The noise level also varies strongly between voxels, and in the data we analyze the largest GLM coefficients lie at noisy voxels at the edge of the brain mask, which motivates weighting each voxel by the inverse of its noise variance.
+
+The penalized problem raises three computational difficulties. First, the objective is not differentiable wherever an effect or a difference between neighbors is zero, and these are exactly the points where the solution lies, so the convergence theorem of gradient descent, which requires a Lipschitz continuous gradient, does not apply. Second, the TV term couples all voxels, so the problem cannot be solved voxel by voxel and its proximal map has no closed form. Third, the solution is unknown, so an iterative method needs a computable measure of how far it still is from the solution.
+
+The algorithms we use are established, and the work of this report lies in formulating the problem, analyzing these methods for it, and testing them. In this report we (1) formulate a noise-weighted L1+TV problem and show that it has a unique solution with a computable duality-gap bound on the error (Section~\ref{sec:props}); (2) explain why the convergence theorem of gradient descent does not extend to the penalties and what a method needs instead (Section~\ref{sec:gd}); (3) derive ADMM~\cite{boyd2011} and PDHG~\cite{chambolle2011} for the problem and prove their convergence using only the monotonicity of the subdifferential (Sections~\ref{sec:admm} and~\ref{sec:pdhg}); (4) predict the observed linear rate of ADMM from the Jacobian of its iteration (Section~\ref{sec:local}); and (5) test these results on a synthetic problem, against gradient-type methods, and on a public auditory dataset (Sections~\ref{sec:synth} and~\ref{sec:real}).
+
+The rest of the report follows this order, after Section~\ref{sec:model} reduces the GLM to a weighted quadratic, and Section~\ref{sec:disc} concludes.
+
+\section{Problem Formulation}\label{sec:model}
+We first reduce the GLM of each voxel to a one-dimensional quadratic and then add weights and penalties. With the measured signal $Y\in\mathbb{R}^{T\times V}$, the GLM with one task regressor reads
+\begin{equation}\label{eq:glm}
+Y = x\beta\T + C\Gamma + E,
+\end{equation}
+where $x\in\mathbb{R}^T$ is the expected response (the stimulus timing convolved with a hemodynamic response function), the columns of $C$ are nuisance regressors (intercept, drifts, head motion), $\Gamma$ holds their coefficients and $E$ is noise. We multiply $Y$, $x$ and $C$ by a matrix $W$ that whitens a first-order autoregressive noise model shared by all voxels. Since the nuisance coefficients are not penalized, we minimize over them first. With $M$ the orthogonal projector onto the complement of $\range(WC)$, $\tilde x=MWx$, $\tilde y_v=MWY_{:,v}$ and $n=T-\rank(WC)$, the remaining loss of voxel $v$ is $\frac1{2n}\|\tilde y_v-\tilde x\beta_v\|_2^2$.
+
+\begin{lemma}\label{lem:square}
+If $\tilde x\neq0$, then $\frac{1}{2n}\|\tilde y_v - \tilde x\beta_v\|_2^2 = \frac{\alpha}{2}(\beta_v - b_v)^2 + c_v$ with $\alpha = \|\tilde x\|_2^2/n$, $b_v = \tilde x\T\tilde y_v/\|\tilde x\|_2^2$ and $c_v$ independent of $\beta_v$.
+\end{lemma}
+
+The proof is a completion of the square. In words, $b_v$ is the usual GLM estimate and $\alpha$ is the curvature of the loss, so the GLM only asks each $\beta_v$ to stay close to $b_v$.
+
+The loss of Lemma~\ref{lem:square} treats all voxels as equally noisy. If voxel $v$ has its own noise variance, estimated as $\sigma_v^2=\|\tilde y_v-\tilde xb_v\|_2^2/(n-1)$ with median $\bar\sigma^2$ over the mask, the likelihood divides its loss by $\sigma_v^2$, which gives the voxel weights
+\begin{equation}\label{eq:weights}
+\alpha_v = \alpha\,\bar\sigma^2/\sigma_v^2,\qquad A = \diag(\alpha_1,\dots,\alpha_V).
+\end{equation}
+A voxel with median noise thus keeps the weight $\alpha$, a voxel with twice that variance counts half as much, and $\alpha_v=\alpha$ recovers the equal-weight model.
+
+The TV penalty uses forward differences $(D_j\beta)_v=(\beta_{v+e_j}-\beta_v)/h_j$ in each of the $m=3$ grid directions with spacing $h_j$, set to zero when $v+e_j$ leaves the mask. The vector $(D\beta)_v\in\mathbb{R}^m$ is a discrete gradient at $v$, and $D\in\mathbb{R}^{mV\times V}$ has at most two nonzeros per row. We estimate the map by solving
+\begin{equation}\label{eq:P}
+\min_{\beta\in\mathbb{R}^V} F(\beta) = \frac{1}{2}\|\beta-b\|_A^2 + \lambda_1\|\beta\|_1 + \lambda_T\sum_{v=1}^V\|(D\beta)_v\|_2 .
+\end{equation}
+The first term keeps $\beta$ close to $b$, more strongly where the noise is low, the second pushes small effects to zero, and the third penalizes the length of the discrete gradient, which allows sharp edges because it is a norm and not a square. The weights $\lambda_1,\lambda_T\ge0$ decide which map we compute, whereas algorithm parameters such as the ADMM penalty $\rho$ only change how fast we reach it.
+
+\section{Optimality Conditions and Duality}\label{sec:props}
+Before choosing an algorithm we need to know that \eqref{eq:P} has exactly one solution, how this solution is characterized, and how to tell from a candidate map how far it is from the solution. We use the weighted norm $\|a\|_A=(a\T Aa)^{1/2}$, which satisfies $\|a\|_A^2\ge\mu\|a\|_2^2$ with $\mu=\min_v\alpha_v>0$, and soft thresholding $\soft(a,\kappa)=\sign(a)\max(|a|-\kappa,0)$.
+
+\begin{proposition}\label{prop:exist}
+Problem \eqref{eq:P} has a unique minimizer $\beta^*$, and for every $\beta$,
+\begin{equation}\label{eq:growth}
+F(\beta)\ge F(\beta^*) + \tfrac{1}{2}\|\beta-\beta^*\|_A^2 \ge F(\beta^*) + \tfrac{\mu}{2}\|\beta-\beta^*\|_2^2 .
+\end{equation}
+If $\lambda_T=0$, the minimizer is $\beta^*_v=\soft(b_v,\lambda_1/\alpha_v)$.
+\end{proposition}
+
+\begin{IEEEproof}
+Since $F(\beta)\ge\frac\mu2\|\beta-b\|_2^2$, the level set $\{F\le F(0)\}$ is closed, bounded and nonempty, so the continuous $F$ attains its minimum at some $\beta^*$. The penalties $\Theta=F-\frac12\|\cdot-b\|_A^2$ are convex, and $0\in\partial F(\beta^*)$ says that $-A(\beta^*-b)\in\partial\Theta(\beta^*)$. Adding the subgradient inequality $\Theta(\beta)\ge\Theta(\beta^*)-\langle A(\beta^*-b),\beta-\beta^*\rangle$ to the exact expansion of the quadratic around $\beta^*$ cancels the linear terms and gives \eqref{eq:growth}, which also implies uniqueness. For $\lambda_T=0$ the problem separates over voxels, and the scalar optimality condition $0\in\alpha_v(\beta_v-b_v)+\lambda_1\partial|\beta_v|$ gives soft thresholding.
+\end{IEEEproof}
+
+Inequality \eqref{eq:growth} says that $F$ is $\mu$-strongly convex, and it turns a small objective error into a small error in the map. The case $\lambda_T=0$ also shows how the weights act, since a voxel is set to zero when $|b_v|\le\lambda_1/\alpha_v$, a threshold that by \eqref{eq:weights} is proportional to $\sigma_v^2$. A noisy voxel therefore needs a larger GLM estimate to be kept.
+
+The solution is characterized by $0\in\partial F(\beta^*)$. Since all terms of $F$ are convex and finite, the subdifferential of the sum is the sum of the subdifferentials and the subdifferential of $\phi(D\beta)$ is $D\T\partial\phi(D\beta)$~\cite[Thms.~23.8, 23.9]{rockafellar1970}, and computing each one gives the following condition, in which $p=(p_1,\dots,p_V)$ with $p_v\in\mathbb{R}^m$ is stored like $D\beta$.
+
+\begin{proposition}\label{prop:kkt}
+A point $\beta$ minimizes \eqref{eq:P} if and only if there are $s\in\mathbb{R}^V$ and $p\in\mathbb{R}^{mV}$ with
+\begin{equation}\label{eq:kkt}
+A(\beta-b) + s + D\T p = 0,
+\end{equation}
+where $s_v=\lambda_1\sign(\beta_v)$ if $\beta_v\neq 0$ and $|s_v|\le\lambda_1$ otherwise, and $p_v=\lambda_T(D\beta)_v/\|(D\beta)_v\|_2$ if $(D\beta)_v\neq0$ and $\|p_v\|_2\le\lambda_T$ otherwise.
+\end{proposition}
+
+We write $(s^*,p^*)$ for such a pair at $\beta^*$. It exists, but $p^*$ need not be unique, because only $s^*+D\T p^*=A(b-\beta^*)$ is fixed. Condition \eqref{eq:kkt} is a balance of forces, in which the pull of the data towards $b$ is canceled by an L1 force of at most $\lambda_1$ per voxel and by a TV force that couples neighbors.
+
+To bound the distance to $\beta^*$ without knowing it, we write both penalties as maxima of linear functions. With $\Sset=\{s:|s_v|\le\lambda_1\}$ and $\Pset=\{p:\|p_v\|_2\le\lambda_T\}$, the Cauchy--Schwarz inequality gives
+\begin{equation}\label{eq:maxform}
+\begin{split}
+\lambda_1\|\beta\|_1 &= \max_{s\in\Sset}\,\langle s,\beta\rangle,\\
+\lambda_T\textstyle\sum_v\|(D\beta)_v\|_2 &= \max_{p\in\Pset}\,\langle p,D\beta\rangle .
+\end{split}
+\end{equation}
+Fixing $(s,p)\in\Sset\times\Pset$ and $w=s+D\T p$, we get $F(\beta)\ge\frac12\|\beta-b\|_A^2+\langle w,\beta\rangle$, and minimizing the right side over $\beta$ gives the dual function
+\begin{equation}\label{eq:dual}
+\Dual(s,p) = b\T w - \tfrac12 w\T A^{-1}w .
+\end{equation}
+The duality gap is $\Gap(\beta,s,p)=F(\beta)-\Dual(s,p)$, and the dual problem is to maximize $\Dual$ over $\Sset\times\Pset$.
+
+\begin{proposition}\label{prop:dual}
+(a) $\Dual(s,p)\le F(\beta)$ for every $\beta$ and $(s,p)\in\Sset\times\Pset$. (b) $\Dual(s^*,p^*)=F(\beta^*)$, so $(s^*,p^*)$ solves the dual problem. (c) For every $\beta$ and $(s,p)\in\Sset\times\Pset$,
+\begin{equation}\label{eq:errbound}
+\|\beta-\beta^*\|_A\le\sqrt{2\Gap(\beta,s,p)}.
+\end{equation}
+(d) For fixed $p$, the best $s$ is $s(p)_v=\clip\bigl(\alpha_vb_v-(D\T p)_v,-\lambda_1,\lambda_1\bigr)$.
+\end{proposition}
+
+\begin{IEEEproof}
+Part (a) is the minimization above. For (b), \eqref{eq:kkt} gives $w^*=s^*+D\T p^*=A(b-\beta^*)$, so the minimizer $b-A^{-1}w^*$ of the lower bound is $\beta^*$ itself, and $\Dual(s^*,p^*)=\frac12\|\beta^*-b\|_A^2+\langle s^*,\beta^*\rangle+\langle p^*,D\beta^*\rangle$. The conditions on $s^*$ and $p^*$ in Proposition~\ref{prop:kkt} are the equality cases of \eqref{eq:maxform}, so the two inner products equal the two penalties and $\Dual(s^*,p^*)=F(\beta^*)$, and by (a) no feasible pair does better. For (c), \eqref{eq:growth} and (a) at $\beta^*$ give $\frac12\|\beta-\beta^*\|_A^2\le F(\beta)-F(\beta^*)\le F(\beta)-\Dual(s,p)$. For (d), since $A$ is diagonal, $\Dual(\cdot,p)$ is a sum over voxels of $b_vw_v-w_v^2/(2\alpha_v)$, a concave quadratic in $s_v$ with its peak at $w_v=\alpha_vb_v$, whose maximum over $[-\lambda_1,\lambda_1]$ is at the clipped peak.
+\end{IEEEproof}
+
+Any method that produces a map $\beta$ and a $p\in\Pset$ thus obtains a guaranteed error bound, and we use the gap as the common stopping rule of ADMM and PDHG. Part (c) also gives the voxelwise bound $|\beta_v-\beta^*_v|\le\sqrt{2\Gap/\alpha_v}$ and the Euclidean bound $\|\beta-\beta^*\|_2\le\sqrt{2\Gap/\mu}$. With equal weights every voxel receives the same bound, whereas with noise weights the bound is proportional to $\sigma_v$, so for the same gap quiet voxels are known more precisely and noisy voxels less precisely. The bound grows like the square root of the gap, so an error of $\varepsilon$ in the map requires a gap of order $\varepsilon^2$.
+
+\section{Limits of Gradient Descent}\label{sec:gd}
+Gradient descent is the first method one would try on a convex problem, so we explain why its convergence theorem does not cover \eqref{eq:P}, and what a method for \eqref{eq:P} needs instead.
+
+\subsection{The Theorem and Its Proof}
+Let $\phi$ be convex with an $L_\phi$-Lipschitz gradient. With the fixed step $1/L_\phi$, the iterates $y^{k+1}=y^k-\nabla\phi(y^k)/L_\phi$ satisfy~\cite{nesterov2004}
+\begin{equation}\label{eq:gdrate}
+\phi(y^N)-\phi(y^*)\le\frac{L_\phi\,\|y^0-y^*\|_2^2}{2N},
+\end{equation}
+so the objective error falls at least like $1/N$. The proof rests on the descent lemma
+\begin{equation}\label{eq:descent}
+\phi(y')\le\phi(y)+\langle\nabla\phi(y),y'-y\rangle+\tfrac{L_\phi}2\|y'-y\|_2^2 ,
+\end{equation}
+which follows from the Lipschitz condition and says that $\phi$ lies below a parabola touching it at $y$. With $y'=y^{k+1}$ it shows that every step decreases $\phi$, and combined with the convexity inequality $\phi(y^*)\ge\phi(y^k)+\langle\nabla\phi(y^k),y^*-y^k\rangle$ it gives
+\begin{equation}\label{eq:gdstep}
+\|y^{k+1}-y^*\|_2^2\le\|y^k-y^*\|_2^2-\tfrac2{L_\phi}\bigl(\phi(y^{k+1})-\phi(y^*)\bigr).
+\end{equation}
+The squared distance to the solution thus decreases in each step by a multiple of the objective error. Summing over $k<N$ telescopes the distances, and since $\phi(y^k)$ does not increase, the last error is the smallest, which gives \eqref{eq:gdrate}. The proofs for ADMM and PDHG below have the same structure, in which a nonnegative quantity decreases in every step by an amount that measures the error, and only the quantity and the inequality that proves the decrease change.
+
+\subsection{Why It Does Not Apply to the Penalties}
+The derivative of $|y|$ jumps from $-1$ to $1$ at $0$, so no $L_\phi$ exists and no parabola as in \eqref{eq:descent} stays above $|y|$ near $0$. The same holds for $\|(D\beta)_v\|_2$ wherever $(D\beta)_v=0$, and these kinks are where the solution lies, since on the synthetic problem of Section~\ref{sec:synth}, for example, 197 of the 256 entries of $\beta^*$ are zero. For $\phi(y)=|y|$ and any fixed step $\eta$, the iteration $y^{k+1}=y^k-\eta\sign(y^k)$ from $y^0=\eta/2$ jumps between $\pm\eta/2$ forever, although the minimizer is only $\eta/2$ away. The theorem therefore cannot be transferred to the L1 term by replacing the gradient with a subgradient, because \eqref{eq:gdstep} comes from the descent lemma, which is false for $|y|$.
+
+The standard adaptations each pay a price on \eqref{eq:P}. The subgradient method with steps $\eta_k=\eta_0/\sqrt{k+1}$ damps the oscillation, but its error bound decreases only like $\log N/\sqrt N$~\cite{nesterov2004}, or like $\log N/N$ with steps $1/(\mu(k+1))$ under strong convexity~\cite{hazan2007}. Smoothing $|y|$ to $\sqrt{y^2+\varepsilon^2}$ and $\|q_v\|_2$ to $\sqrt{\|q_v\|_2^2+\varepsilon^2}$ gives an objective $F_\varepsilon$ with Lipschitz constant $L_\varepsilon=\max_v\alpha_v+(\lambda_1+\lambda_TL^2)/\varepsilon$, where $L^2$ bounds $\|D\|_2^2$ (Lemma~\ref{lem:normD}), and $F\le F_\varepsilon\le F+\varepsilon V(\lambda_1+\lambda_T)$, so a small $\varepsilon$ reduces the bias but makes the steps small~\cite{nesterov2005}. In both methods an iterate lands exactly on zero only by coincidence, so the exact zeros of $\beta^*$ are lost, and neither method produces a dual variable for a stopping rule. The proximal gradient method~\cite{beck2009} keeps exact zeros for the L1 term through soft thresholding, but the proximal map of L1 plus TV has no closed form, since with $A=\alpha I$ it is problem \eqref{eq:P} itself~\cite{chambolle2004,beck2009tv}.
+
+\subsection{What a Method Needs}
+The difficulty is thus the non-smooth TV term acting through $D$, not non-smoothness alone. ADMM resolves it by introducing the copy $q=D\beta$, so that each non-smooth term acts on its own variable with a closed-form proximal map, and PDHG moves $D$ into a bilinear term. Their proofs follow the template of \eqref{eq:gdstep} but replace the descent lemma by the monotonicity of the subdifferential of a convex $g$,
+\begin{equation}\label{eq:monotone}
+\langle d-d',\omega-\omega'\rangle\ge0\quad\text{whenever } d\in\partial g(\omega),\ d'\in\partial g(\omega'),
+\end{equation}
+which follows by adding the subgradient inequalities at $\omega$ and $\omega'$. It uses only convexity and therefore holds for $|y|$ and for TV exactly as for smooth functions. Table~\ref{tab:assume} compares what the three proofs use. The gradient descent theorem cannot be used for the L1 term, but its proof idea can, once the descent lemma is replaced by \eqref{eq:monotone} and each non-smooth term is handled by a proximal step.
+
+\begin{table}[!t]
+\centering
+\caption{What the Three Convergence Proofs Use}
+\label{tab:assume}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.25\columnwidth}*{3}{>{\raggedright\arraybackslash}p{0.21\columnwidth}}}
+\toprule
+ & Gradient descent & ADMM & PDHG\\
+\midrule
+Gradient of the penalties & needed & not used & not used\\
+Decrease from & descent lemma, convexity & monotonicity of $\nabla f$, $\partial g$ & subgradient, projection inequalities\\
+Non-smooth terms & -- & $\soft$, $\shrink$ & $\soft$, $P_\Pset$\\
+Step restriction & $\eta\le1/L_\phi$ & none & $\tau\sigma L^2<1$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{ADMM}\label{sec:admm}
+\subsection{Splitting and Updates}
+ADMM~\cite{boyd2011} gives each penalty its own copy of the variable. With $z=\beta$, $q=D\beta$, $\omega=(z,q)$, $K=\begin{bmatrix}I\\ D\end{bmatrix}$, $f(\beta)=\tfrac12\|\beta-b\|_A^2$ and $g(\omega)=\lambda_1\|z\|_1+\lambda_T\sum_v\|q_v\|_2$, problem \eqref{eq:P} becomes
+\begin{equation}\label{eq:split}
+\min_{\beta,\omega}\ f(\beta)+g(\omega)\quad\text{subject to}\quad K\beta=\omega ,
+\end{equation}
+in which $f$ is a quadratic, $g$ separates over entries and groups, and all coupling sits in the constraint. ADMM minimizes the augmented Lagrangian $f(\beta)+g(\omega)+\langle d,K\beta-\omega\rangle+\frac\rho2\|K\beta-\omega\|_2^2$ over $\beta$, then over $\omega$, and then updates the multiplier $d$. With $u=d/\rho$ and $K\T K=I+D\T D$, the $\beta$-step is the linear system
+\begin{equation}\label{eq:betaupd}
+(A+\rho I+\rho D\T D)\,\beta^{k+1}=Ab+\rho(z^k-u_z^k)+\rho D\T(q^k-u_q^k),
+\end{equation}
+whose positive definite matrix we factor once. The $\omega$-step separates and has the closed form of the following lemma.
+
+\begin{lemma}\label{lem:prox}
+For $\kappa>0$, the minimizer of $\kappa|z|+\frac12(z-a)^2$ over $z\in\mathbb{R}$ is $\soft(a,\kappa)$, and the minimizer of $\kappa\|q\|_2+\frac12\|q-a\|_2^2$ over $q\in\mathbb{R}^m$ is $\shrink(a,\kappa)=\max(0,1-\kappa/\|a\|_2)\,a$.
+\end{lemma}
+
+\begin{IEEEproof}
+The scalar case is Proposition~\ref{prop:exist} with one voxel. In the vector case, $a-q\in\kappa\partial\|q\|_2$ means $\|a\|_2\le\kappa$ if $q=0$, and otherwise $q$ is a positive multiple of $a$ with $\|q\|_2=\|a\|_2-\kappa$.
+\end{IEEEproof}
+
+The remaining updates are therefore
+\begin{equation}\label{eq:zqu}
+\begin{split}
+z^{k+1}&=\soft\bigl(\beta^{k+1}+u_z^k,\ \lambda_1/\rho\bigr),\\
+q_v^{k+1}&=\shrink\bigl((D\beta^{k+1}+u_q^k)_v,\ \lambda_T/\rho\bigr),\\
+u^{k+1}&=u^k+K\beta^{k+1}-\omega^{k+1},
+\end{split}
+\end{equation}
+started from zero. Since the optimality conditions of \eqref{eq:split} at a solution, $\nabla f(\beta^*)+K\T d^*=0$, $d^*\in\partial g(\omega^*)$ and $K\beta^*=\omega^*$, are those of Proposition~\ref{prop:kkt} with $d^*=(s^*,p^*)$, the multiplier carries the dual variables, and we evaluate the gap with $p=d_q^k$ and $s=s(p)$.
+
+\subsection{Global Convergence}
+The proof tracks the residuals $r^{k+1}=K\beta^{k+1}-\omega^{k+1}$, which measures disagreement of the copies, and $\Delta\omega^{k+1}=\omega^{k+1}-\omega^k$, which measures how much the copies still move, together with the potential
+\begin{equation}\label{eq:Phi}
+\Phi^k=\tfrac1\rho\|d^k-d^*\|_2^2+\rho\|\omega^k-\omega^*\|_2^2 .
+\end{equation}
+The potential is a squared distance of the state $(\omega^k,d^k)$ to the solution, because \eqref{eq:betaupd} computes $\beta^{k+1}$ from $\omega^k$ and $d^k$ alone. The weights $1/\rho$ and $\rho$ are those the proof produces. The update $d^{k+1}=d^k+\rho r^{k+1}$ measures $d$ in units of $\rho$ times $\omega$, so the two terms have the same units, and once $r^{k+1}=(d^{k+1}-d^k)/\rho$ is inserted in Step~1 below, the inner product with $d$ carries the factor $1/\rho$ and the inner product with $\omega$ carries $\rho$, so with exactly these weights both become differences of $\Phi$.
+
+\begin{theorem}\label{thm:admm}
+For ADMM started from zero and all $k\ge0$, $N\ge1$:
+(a) $\Phi^{k+1}+\rho\|r^{k+1}+\Delta\omega^{k+1}\|_2^2+2\|\beta^{k+1}-\beta^*\|_A^2\le\Phi^k$.
+(b) $\beta^k\to\beta^*$, $r^k\to0$ and $\Delta\omega^k\to0$.
+(c) $\min_{1\le j\le N}\|\beta^j-\beta^*\|_A^2\le\Phi^0/(2N)$ and $\|r^N\|_2^2+\|\Delta\omega^N\|_2^2\le\Phi^0/(\rho N)$.
+(d) $d^k$ converges to a solution of the dual problem, and the gap tends to zero.
+\end{theorem}
+
+\begin{IEEEproof}
+\emph{Optimality of one iteration.} The $\omega$-step and the update $d^{k+1}=d^k+\rho r^{k+1}$ give $d^{k+1}\in\partial g(\omega^{k+1})$. Since $K\beta^{k+1}-\omega^k=r^{k+1}+\Delta\omega^{k+1}$, the $\beta$-step gives
+\begin{equation}\label{eq:admmopt}
+\nabla f(\beta^{k+1})+K\T\bigl(d^{k+1}+\rho\Delta\omega^{k+1}\bigr)=0 .
+\end{equation}
+
+\emph{Step 1, monotonicity.} Subtracting $\nabla f(\beta^*)+K\T d^*=0$ from \eqref{eq:admmopt}, taking the inner product with $\beta^{k+1}-\beta^*$, and using $\nabla f(\beta)-\nabla f(\beta')=A(\beta-\beta')$ and $K(\beta^{k+1}-\beta^*)=r^{k+1}+\omega^{k+1}-\omega^*$, we drop the term $\langle d^{k+1}-d^*,\omega^{k+1}-\omega^*\rangle$, which is nonnegative by \eqref{eq:monotone}, and obtain
+\begin{equation}\label{eq:mono}
+\begin{split}
+\|\beta^{k+1}-\beta^*\|_A^2\le{}&-\langle d^{k+1}-d^*,r^{k+1}\rangle-\rho\langle\Delta\omega^{k+1},r^{k+1}\rangle\\
+&-\rho\langle\Delta\omega^{k+1},\omega^{k+1}-\omega^*\rangle .
+\end{split}
+\end{equation}
+
+\emph{Step 2, telescoping.} We insert $r^{k+1}=(d^{k+1}-d^k)/\rho$ in the first term and expand the first and third terms by $2\langle a-b,a-c\rangle=\|a-b\|^2+\|a-c\|^2-\|b-c\|^2$. Multiplying by 2 gives
+\begin{equation}
+\begin{split}
+\Phi^{k+1}-\Phi^k\le{}&-\rho\|r^{k+1}\|^2-\rho\|\Delta\omega^{k+1}\|^2\\
+&-2\rho\langle r^{k+1},\Delta\omega^{k+1}\rangle-2\|\beta^{k+1}-\beta^*\|_A^2 ,
+\end{split}
+\end{equation}
+and the first three terms equal $-\rho\|r^{k+1}+\Delta\omega^{k+1}\|^2$, which is (a).
+
+\emph{Step 3, the cross term.} By \eqref{eq:monotone} with $d^{k+1}\in\partial g(\omega^{k+1})$ and $d^k\in\partial g(\omega^k)$ (for $k=0$, $0\in\partial g(0)$), $\rho\langle r^{k+1},\Delta\omega^{k+1}\rangle=\langle d^{k+1}-d^k,\omega^{k+1}-\omega^k\rangle\ge0$, hence
+\begin{equation}\label{eq:cross}
+\|r^{k+1}\|^2+\|\Delta\omega^{k+1}\|^2\le\|r^{k+1}+\Delta\omega^{k+1}\|^2 .
+\end{equation}
+
+\emph{Step 4, summation.} Summing (a) over $k<N$ gives
+\begin{equation}\label{eq:sum}
+\rho\sum_{j=1}^N\|r^j+\Delta\omega^j\|^2+2\sum_{j=1}^N\|\beta^j-\beta^*\|_A^2\le\Phi^0 .
+\end{equation}
+Both series converge, which with \eqref{eq:cross} gives (b), and the smallest of $N$ terms of the second sum is at most $\Phi^0/(2N)$, which is the first bound in (c).
+
+\emph{Last iterate and (d).} In the variable $t^k=d^k+\rho\omega^k$, one ADMM iteration is the Douglas--Rachford operator of the dual problem, which is firmly nonexpansive~\cite{eckstein1992}. Hence $\|t^{k+1}-t^k\|=\rho\|r^{k+1}+\Delta\omega^{k+1}\|$ does not increase, so the last term of the first sum in \eqref{eq:sum} is its smallest, which with \eqref{eq:cross} gives the second bound in (c). Since $t^*=d^*+\rho\omega^*$ is a fixed point, the Krasnosel'skii--Mann theorem~\cite{bauschke2011} shows that $t^k$ converges to a fixed point, so $\omega^k$ and $d^k$ converge, and passing to the limit shows that $d^k$ converges to a point that satisfies Proposition~\ref{prop:kkt}, and the gap tends to zero by Proposition~\ref{prop:dual}.
+\end{IEEEproof}
+
+Every inequality in Steps 1 to 4 uses either the strong monotonicity of $\nabla f$ or the monotonicity \eqref{eq:monotone} of $\partial g$, so it never differentiates the L1 or the TV term, and this is why it applies to \eqref{eq:P} although the gradient descent theorem does not.
+
+\subsection{Local Linear Rate}\label{sec:local}
+The $O(1/\sqrt N)$ bound of Theorem~\ref{thm:admm} is much slower than the linear rate we observe. A global linear rate would follow from a strongly concave dual, which fails here because $K\T$ has a null space of dimension $mV$, so we linearize the iteration at its limit instead. With $S=(A+\rho K\T K)^{-1}$, one iteration in the variable $t$ reads
+\begin{equation}\label{eq:dr}
+\omega^k=\prox_{g/\rho}(t^k/\rho),\ \ d^k=t^k-\rho\omega^k,\ \ t^{k+1}=d^k+\rho K\beta^{k+1},
+\end{equation}
+with $\beta^{k+1}=S(Ab+\rho K\T\omega^k-K\T d^k)$. Away from the kinks of $\soft$ and $\shrink$ this map is differentiable.
+
+\begin{proposition}\label{prop:jac}
+Let $\Pi$ be the Jacobian of $\prox_{g/\rho}$ at $t/\rho$ and $Q=\rho KSK\T$. The Jacobian of \eqref{eq:dr} is $J=\tfrac12[I+(2Q-I)(2\Pi-I)]$, and every eigenvalue $\nu$ of $J$ satisfies $|\nu-\frac12|\le\frac12$, so every eigenvalue other than $1$ has modulus less than $1$.
+\end{proposition}
+
+\begin{IEEEproof}
+Differentiating \eqref{eq:dr} gives $\delta\omega=\Pi\,\delta t/\rho$ and $\delta d=(I-\Pi)\delta t$, hence $\delta\beta=SK\T(\rho\,\delta\omega-\delta d)=SK\T(2\Pi-I)\delta t$ and $\delta t^+=\delta d+\rho K\delta\beta=[(I-\Pi)+Q(2\Pi-I)]\delta t$, which is $J\delta t$. The matrix $\Pi$ is symmetric with eigenvalues in $[0,1]$, since it is diagonal with entries 0 or 1 on the $z$-part, and on a nonzero group with input $a$ it is $(1-\kappa/\|a\|)(I-\hat a\hat a\T)+\hat a\hat a\T$ with $\hat a=a/\|a\|$ and $\kappa=\lambda_T/\rho$. The matrix $Q$ is symmetric with eigenvalues in $[0,1]$ too, because $S^{-1}=A+\rho K\T K\succeq\rho K\T K$ gives $Q\preceq K(K\T K)^{-1}K\T$, an orthogonal projector. Hence $(2Q-I)(2\Pi-I)$ has norm at most 1, and the disk $|\nu-\frac12|\le\frac12$ touches the unit circle only at $\nu=1$.
+\end{IEEEproof}
+
+Every direction $\zeta$ with $K\T\zeta=0$ and $\Pi\zeta=0$ satisfies $J\zeta=\zeta$ and changes only the non-unique multiplier, and if the eigenvalue $1$ is semisimple, $\|t^k-\bar t\|$ decreases like $\gamma^k$, where $\bar t$ is the limit of $t^k$ and
+\begin{equation}\label{eq:gamma}
+\gamma=\max\{|\nu|:\nu\in\operatorname{spec}(J),\ \nu\neq1\}<1.
+\end{equation}
+Liang, Fadili and Peyr\'e~\cite{liang2017} proved such local rates under nondegeneracy conditions that fail at a few components of our problem, so we treat \eqref{eq:gamma} as a prediction and test it in Section~\ref{sec:synth}. The rate $\gamma$ depends on $\rho$ through $Q$ and $\Pi$, and the next proposition reduces this dependence, with equal weights, to a single ratio.
+
+\begin{proposition}\label{prop:scale}
+Multiplying all weights $\alpha_v$, both $\lambda_1,\lambda_T$ and $\rho$ by the same $\theta>0$ leaves the ADMM iterates $\beta^k$ and $\omega^k$ unchanged and multiplies $d^k$ by $\theta$. With equal weights the iterates, and hence the rate, therefore depend on $\rho$ only through $\rho/\alpha$.
+\end{proposition}
+
+\begin{IEEEproof}
+We argue by induction from the common zero start. If $\beta^k$, $\omega^k$ and $u^k=d^k/\rho$ are unchanged, both sides of \eqref{eq:betaupd} are multiplied by $\theta$, so $\beta^{k+1}$ is unchanged. The thresholds $\lambda_1/\rho$ and $\lambda_T/\rho$ in \eqref{eq:zqu} are unchanged too, so $\omega^{k+1}$ and $u^{k+1}$ are unchanged and $d^{k+1}=\rho u^{k+1}$ is multiplied by $\theta$. Choosing $\theta=1/\alpha$ gives the second statement.
+\end{IEEEproof}
+
+The quantity to tune is thus $\rho/\alpha$ and not $\rho$ itself. \subsection{Effect of the Noise Weights}\label{sec:admm-weights}
+The weights enter ADMM only through $A$, and they change the analysis in two ways. First, Theorem~\ref{thm:admm} holds unchanged in the $A$-norm, but its Euclidean consequence $\min_j\|\beta^j-\beta^*\|_2^2\le\Phi^0/(2\mu N)$ depends on the smallest weight $\mu$, which is about 410 times smaller than $\alpha$ in our data. Second, Proposition~\ref{prop:scale} no longer reduces the speed to one ratio, because with $\rho=\alpha$ the ratio $\rho/\alpha_v=\sigma_v^2/\bar\sigma^2$ ranges from 0.54 at the quietest voxels to 410 at the noisiest. If one thinks of each voxel as having its own effective ratio, no single $\rho$ can be close to the best ratio for every voxel. The Jacobian still applies exactly, with the weights entering through $S$, but we have no closed-form prediction of how their spread changes $\gamma$, so Section~\ref{sec:real} answers this question empirically.
+
+\section{PDHG}\label{sec:pdhg}
+PDHG~\cite{chambolle2011} avoids the linear system of ADMM and needs only multiplications by $D$ and $D\T$. It keeps $G(\beta)=\tfrac12\|\beta-b\|_A^2+\lambda_1\|\beta\|_1$ together and replaces the TV term by its maximum form \eqref{eq:maxform}, which gives the saddle point problem
+\begin{equation}\label{eq:saddle}
+\min_{\beta}\max_{p\in\Pset}\ \mathcal{L}(\beta,p)=G(\beta)+\langle D\beta,p\rangle ,
+\end{equation}
+with saddle point $(\beta^*,p^*)$ by Proposition~\ref{prop:kkt}. PDHG alternates a projected ascent step in $p$ and a proximal step in $\beta$ at an extrapolated point,
+\begin{equation}\label{eq:pdhg}
+\begin{split}
+p^{k+1}&=P_\Pset\bigl(p^k+\sigma D(2\beta^k-\beta^{k-1})\bigr),\\
+\beta^{k+1}&=\prox_{\tau G}\bigl(\beta^k-\tau D\T p^{k+1}\bigr),
+\end{split}
+\end{equation}
+with $\beta^{-1}=\beta^0=0$ and $p^0=0$. The projection rescales each $p_v$ longer than $\lambda_T$ to length $\lambda_T$, and the proximal step is a soft thresholding per voxel by Lemma~\ref{lem:prox}, so both steps have closed forms, and every $p^k$ lies in $\Pset$ for the gap.
+
+\begin{lemma}\label{lem:normD}
+$\|D\|_2^2\le L^2:=4\sum_{j=1}^m h_j^{-2}$.
+\end{lemma}
+
+The bound follows from $\|D_j\|_2^2\le\|D_j\|_1\|D_j\|_\infty\le4/h_j^2$, since every row and column of $h_jD_j$ has at most one $+1$ and one $-1$, and from $\|D\|_2^2\le\sum_j\|D_j\|_2^2$, since $D\T D=\sum_jD_j\T D_j$.
+
+\begin{theorem}\label{thm:pdhg}
+Let $c=\sqrt{\tau\sigma}\,L<1$ and let $\bar\beta_N=\frac1N\sum_{k=1}^N\beta^k$ and $\bar p_N=\frac1N\sum_{k=1}^Np^k$. (a) For every $\beta$ and $p\in\Pset$,
+\begin{equation}\label{eq:pdhg-erg}
+\mathcal{L}(\bar\beta_N,p)-\mathcal{L}(\beta,\bar p_N)\le\frac1N\Bigl(\frac{\|\beta-\beta^0\|_2^2}{2\tau}+\frac{\|p-p^0\|_2^2}{2\sigma}\Bigr).
+\end{equation}
+(b) $F(\bar\beta_N)-F(\beta^*)=O(1/N)$. (c) $(\beta^k,p^k)$ converges to a saddle point, so $\beta^k\to\beta^*$.
+\end{theorem}
+
+The proof follows the ADMM template with the energy
+\begin{equation}\label{eq:Psi}
+\Psi_k=\tfrac{\|\beta^k-\beta\|^2}{2\tau}+\tfrac{\|p^k-p\|^2}{2\sigma}-\langle D\Delta\beta^k,p-p^k\rangle+\tfrac{c\|\Delta\beta^k\|^2}{2\tau},
+\end{equation}
+where $\Delta\beta^k=\beta^k-\beta^{k-1}$. The first two terms are a squared distance to a comparison point $(\beta,p)$, as in $\Phi^k$, and the last two absorb the coupling that the extrapolation creates.
+
+\begin{IEEEproof}[Proof of (a)]
+The projection inequality for $p^{k+1}$ gives $\langle D(2\beta^k-\beta^{k-1}),p-p^{k+1}\rangle\le\frac1\sigma\langle p^{k+1}-p^k,p-p^{k+1}\rangle$, and the subgradient inequality of $G$ at $\beta^{k+1}$, with the subgradient $(\beta^k-\beta^{k+1})/\tau-D\T p^{k+1}$ from the proximal step, gives
+\begin{equation*}
+\begin{split}
+\mathcal{L}(\beta^{k+1},p)-\mathcal{L}(\beta,p^{k+1})\le{}&\tfrac1\tau\langle\beta^k-\beta^{k+1},\beta^{k+1}-\beta\rangle\\
+&+\langle D\beta^{k+1},p-p^{k+1}\rangle .
+\end{split}
+\end{equation*}
+We write $D\beta^{k+1}=D(2\beta^k-\beta^{k-1})+D(\Delta\beta^{k+1}-\Delta\beta^k)$, bound the first part by the projection inequality, expand both inner products with $\frac1\tau$ and $\frac1\sigma$ by the identity $2\langle a-b,a-c\rangle=\|a-b\|^2+\|a-c\|^2-\|b-c\|^2$ of Step~2 in the proof of Theorem~\ref{thm:admm}, and split the second part into the telescoping difference $\langle D\Delta\beta^{k+1},p-p^{k+1}\rangle-\langle D\Delta\beta^k,p-p^k\rangle$ and the cross term $\langle D\Delta\beta^k,p^{k+1}-p^k\rangle$. By Lemma~\ref{lem:normD} and Young's inequality the cross term is at most $\frac c{2\tau}\|\Delta\beta^k\|^2+\frac c{2\sigma}\|p^{k+1}-p^k\|^2$, and collecting terms gives
+\begin{equation}\label{eq:pdhg-step}
+\mathcal{L}(\beta^{k+1},p)-\mathcal{L}(\beta,p^{k+1})\le\Psi_k-\Psi_{k+1}.
+\end{equation}
+The same Young bound shows $\Psi_k\ge\frac1{2\tau}\|\beta^k-\beta\|^2+\frac{1-c}{2\sigma}\|p^k-p\|^2\ge0$. Summing \eqref{eq:pdhg-step} over $k<N$, using $\Psi_N\ge0$ and $\Psi_0=\frac{\|\beta-\beta^0\|^2}{2\tau}+\frac{\|p-p^0\|^2}{2\sigma}$, which holds since $\beta^{-1}=\beta^0$, and applying Jensen's inequality, since $\mathcal{L}$ is convex in $\beta$ and linear in $p$, proves \eqref{eq:pdhg-erg}.
+\end{IEEEproof}
+
+For part (b) we choose $\beta=\beta^*$ and a $p\in\Pset$ that attains $\max_{p\in\Pset}\mathcal{L}(\bar\beta_N,p)=F(\bar\beta_N)$. Since $\bar p_N\in\Pset$, also $\mathcal{L}(\beta^*,\bar p_N)\le F(\beta^*)$, so the left side of \eqref{eq:pdhg-erg} is at least $F(\bar\beta_N)-F(\beta^*)$, while on the right side $\beta^0=p^0=0$ and $\|p\|_2^2\le V\lambda_T^2$. This gives $F(\bar\beta_N)-F(\beta^*)\le C/N$ with $C=\|\beta^*\|_2^2/(2\tau)+V\lambda_T^2/(2\sigma)$, and by \eqref{eq:growth} $\|\bar\beta_N-\beta^*\|_A\le\sqrt{2C/N}$. Part (c) uses the strict inequality $c<1$. Keeping the terms that Young's inequality leaves over adds $-\frac{1-c}{2\tau}\|\Delta\beta^{k+1}\|^2-\frac{1-c}{2\sigma}\|p^{k+1}-p^k\|^2$ to the right of \eqref{eq:pdhg-step}, so with a saddle point as comparison point the increments are square-summable and the iterates converge~\cite{chambolle2011}. As for ADMM, no step differentiates the L1 or TV term. The guarantee concerns the average, whereas we report the last iterate, which Section~\ref{sec:synth} shows to be far more accurate. Compared with ADMM, PDHG needs no factorization and only $O(V)$ work per iteration, but it has two step sizes and only an averaged rate.
+
+\section{Experiments on Synthetic Data}\label{sec:synth}
+This section asks three questions, namely whether the methods converge as proved, whether the Jacobian predicts the observed rate of ADMM, and how the methods compare with gradient-type methods. We use a $16\times16$ grid with unit spacing ($m=2$, $V=256$, $L^2=8$). The true map is $1$ on an $8\times6$ block and $0$ elsewhere, $b$ adds Gaussian noise with standard deviation $0.2$ (seed 485), and $\alpha=0.7$, $\lambda_1=0.08$, $\lambda_T=0.12$. PDHG uses $\tau\sigma L^2=0.9025$, that is, $c=0.95$.
+
+All runs, ADMM with $\rho\in\{0.1,1,10\}$ and PDHG with $\tau/\sigma\in\{1,4\}$ for 4,000 iterations each, converge, and the last iterates are far more accurate than the averages covered by Theorem~\ref{thm:pdhg}. After 4,000 iterations the last iterates reach gaps between $10^{-13}$ and $6\times10^{-6}$, whereas the averages are still between $3\times10^{-4}$ and $3\times10^{-3}$, because an average keeps the early iterates with equal weight, so its error cannot fall faster than about $1/k$ even when the iterates converge linearly (Fig.~\ref{fig:cert}). For this reason we stop and report the last iterate in all experiments, although the PDHG guarantee is stated for the average.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig1_certificates.png}
+\caption{Duality gap on the synthetic problem for the last iterate (left) and for the average of the iterates (right). The dashed $1/k$ line shows the slope of the averaged guarantee and is not an evaluated bound.}
+\label{fig:cert}
+\end{figure}
+
+ The gap falls below $10^{-6}$ after 1,184 iterations for ADMM with $\rho=1$ and 377 with $\rho=10$, while $\rho=0.1$ does not reach it within 4,000, and PDHG needs 1,950 iterations with $\tau/\sigma=1$.
+
+\begin{table}[!t]
+\centering
+\caption{Predicted and Observed Local ADMM Rates}
+\label{tab:rate}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{rrrrr}
+\toprule
+ & \multicolumn{2}{c}{Rate $\gamma$} & \multicolumn{2}{c}{Iterations per decade}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+$\rho$ & predicted & observed & predicted & observed\\
+\midrule
+0.1 & 0.999796 & 0.999791 & 11,303 & 11,024\\
+1 & 0.997642 & 0.997636 & 975 & 973\\
+10 & 0.986337 & 0.985946 & 167 & 163\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+These differences in speed are what the local analysis predicts. We run ADMM to $\|t^{k+1}-t^k\|\le10^{-15}\|t^k\|$, evaluate $J$ at the final $t$, setting $\Pi$ to zero at the up to 35 of 768 components that lie exactly at a kink, and compare $\gamma$ with the geometric mean decrease of $\|t^k-\bar t\|$. Table~\ref{tab:rate}, where the iterations per decade are $\ln10/(-\ln\gamma)$, shows agreement to within 3\%, and over 15 values of $\rho/\alpha$ between 0.045 and 143 the prediction is within 12\% of the observation, with the fastest rate near $\rho/\alpha\approx10$.
+
+\subsection{Comparison with Gradient-Type Methods}\label{sec:gdcompare}
+Since the gradient-type methods have no dual variable, we compare all methods by the relative objective error $(F(\beta^k)-F^*)/F^*$, with $F^*=9.96582$ from ADMM with gap $1.1\times10^{-14}$. Every method starts from zero and runs 20,000 iterations. The subgradient method uses $\sign(0)=0$ and the steps $\eta_0/\sqrt{k+1}$ with $\eta_0\in\{0.03,0.1,0.3,1\}$, the step $1/(\mu(k+1))$ with $\mu=\alpha=0.7$, or a fixed step $0.01$, smoothed gradient descent uses the step $1/L_\varepsilon$, and the proximal gradient method smooths only the TV term with $\varepsilon=10^{-3}$. For ADMM ($\rho=1$) we count the zeros of the copy $z$.
+
+\begin{table}[!t]
+\centering
+\caption{Synthetic Problem: Gradient-Type Methods, ADMM and PDHG}
+\label{tab:gd}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{First iteration with} & Error after & Exact\\
+Method & error $\le10^{-3}$ & $\le10^{-6}$ & 20,000 & zeros\\
+\midrule
+ADMM, $\rho=1$ & 16 & 287 & $<10^{-15}$ & 197\\
+PDHG, $\tau/\sigma=1$ & 20 & 461 & $<10^{-15}$ & 174\\
+Subgradient, $1/(\mu(k+1))$ & 921 & -- & $4.7\times10^{-5}$ & 0\\
+Subgradient, $0.03/\sqrt{k+1}$ & 7,589 & -- & $1.5\times10^{-4}$ & 0\\
+Subgradient, $0.1/\sqrt{k+1}$ & 3,714 & -- & $5.6\times10^{-4}$ & 0\\
+Subgradient, $0.3/\sqrt{k+1}$ & -- & -- & $1.4\times10^{-3}$ & 0\\
+Subgradient, $1/\sqrt{k+1}$ & -- & -- & $5.2\times10^{-3}$ & 0\\
+Subgradient, fixed $0.01$ & -- & -- & $7.3\times10^{-3}$ & 0\\
+Smoothed GD, $\varepsilon=10^{-2}$ & -- & -- & $8.2\times10^{-3}$ & 0\\
+Smoothed GD, $\varepsilon=10^{-3}$ & 6,741 & -- & $8.7\times10^{-4}$ & 0\\
+Proximal gradient & 5,203 & -- & $4.3\times10^{-4}$ & 71\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.9\columnwidth]{figs/fig6_gradient.png}
+\caption{Relative objective error on the synthetic problem. Of the four steps $\eta_0/\sqrt{k+1}$ only $\eta_0=0.03$, the best one, is drawn. The curves of ADMM and PDHG end where the error reaches rounding level.}
+\label{fig:gd}
+\end{figure}
+
+Table~\ref{tab:gd} and Fig.~\ref{fig:gd} show that ADMM and PDHG reach $10^{-6}$ after 287 and 461 iterations, whereas none of the nine gradient-type runs reaches it within 20,000 iterations and only five of them reach $10^{-3}$. The fixed-step subgradient method stalls at $7\times10^{-3}$, the oscillation of Section~\ref{sec:gd}. The smoothed runs level off at their bias, which falls roughly in proportion to $\varepsilon$, but $\varepsilon=10^{-3}$ needs 8,737 iterations to come within 1\% of its final error, compared with 706 for $\varepsilon=10^{-2}$. The best subgradient run, with steps $1/(\mu(k+1))$, ends at $4.7\times10^{-5}$. The solution has 197 zeros, of which ADMM reproduces all and PDHG 174, with the other 23 below $2\times10^{-15}$, whereas the subgradient and smoothed methods produce none and the proximal gradient method, which treats L1 by its proximal map, 71. Exact zeros thus come from proximal steps. One PDHG iteration and one gradient-type iteration each cost one product with $D$ and one with $D\T$, so the counts also compare the work.
+
+\section{Experiments on Auditory fMRI Data}\label{sec:real}
+On real data we ask whether both methods compute the same map, how the noise weights change their speed, and how the weights change the map itself. We use the single-subject auditory dataset distributed with SPM~\cite{spmauditory,bids}, with 84 volumes, 3~mm voxels and a repetition time of 7~s, recorded during seven 42~s blocks of auditory stimulation alternating with rest. The volumes are realigned, smoothed with a Gaussian of standard deviation 1.5~mm and resampled to 6~mm, and an intensity mask keeps $V=8{,}428$ voxels. Time series are in percent of their mean, and the design uses a double-gamma response, an intercept, nine cosine drifts and six motion regressors, so that $n=68$ and $\alpha=0.168$. The variances are floored at their 5th percentile, and the weights $\alpha_v$ range from $4.1\times10^{-4}$ to 0.31. We fix $\lambda_1/\alpha=0.05$ and $\lambda_T/(\alpha h)=0.15$ with $h=6$~mm, and use $\rho=\alpha$ for ADMM and $\tau/\sigma=1/\alpha^2$, $\tau\sigma L^2=0.9025$ for PDHG. A run stops when the relative gap is at most $10^{-6}$ and the fixed-point residuals $v_\beta=\beta-\prox_G(\beta-D\T p)$ and $v_p=p-P_\Pset(p+D\beta)$, which vanish exactly at a saddle point of \eqref{eq:saddle}, satisfy
+\begin{equation}
+R=\Bigl(\frac{\|v_\beta\|^2}{\max(1,\|\beta\|)^2}+\frac{\|v_p\|^2}{\max(1,\|p\|)^2}\Bigr)^{1/2}\le10^{-5}.
+\end{equation}
+We add this second test because a small relative gap alone can hide a large error when $F$ itself is large.
+
+Both methods meet both tests for both models and compute the same map, with relative differences of $2.3\times10^{-5}$ for equal weights and $2.6\times10^{-6}$ for noise weights. Table~\ref{tab:real} lists the iterations at which each run first passes, and the noise weights slow both methods by a factor of about 1.8.
+
+\begin{table}[!t]
+\centering
+\caption{Solver Results on the Auditory Data}
+\label{tab:real}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{Equal weights} & \multicolumn{2}{c}{Noise weights}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+ & ADMM & PDHG & ADMM & PDHG\\
+\midrule
+First pass & 4,105 & 2,495 & 7,367 & 4,458\\
+Relative gap & $1.7\times10^{-7}$ & $2.3\times10^{-8}$ & $2.6\times10^{-7}$ & $2.6\times10^{-7}$\\
+Residual $R$ & $1.0\times10^{-5}$ & $2.6\times10^{-6}$ & $1.0\times10^{-5}$ & $1.0\times10^{-5}$\\
+\bottomrule
+\end{tabular}
+\end{table}
+ Varying $\rho/\alpha$ over $1,2,4,8,16$, the equal-weight ADMM count halves with each doubling down to 260, whereas the weighted count falls to 926 at $8\alpha$ and rises to 1,216 at $16\alpha$, consistent with the spread of $\rho/\alpha_v$ noted in Section~\ref{sec:admm-weights}.
+
+\begin{table}[!t]
+\centering
+\caption{Agreement with the Reference Map (6~mm, 58 Voxels)}
+\label{tab:loc}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr}
+\toprule
+ & In & Low & Peak & Max\\
+Map & reference & SNR & dist.\ (mm) & $|\beta|$ (\%)\\
+\midrule
+GLM $\beta$ & 0.19 & 0.88 & 56 & 15.20\\
+GLM $t$ statistic & 0.62 & 0.19 & 0 & --\\
+L1+TV, equal weights & 0.19 & 0.88 & 56 & 14.85\\
+L1, noise weights & 0.33 & 0.67 & 6 & 7.32\\
+L1+TV, noise weights & 0.67 & 0.21 & 0 & 3.87\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.72\textwidth]{figs/fig4_weighted_maps.png}
+\caption{Reference and L1+TV maps over the aligned anatomical image at five axial slices. Row 1, reference $z$ map with familywise error control at $p<0.05$ (3~mm). Rows 2 and 3, equal-weight and noise-weighted L1+TV, effects of at least 1\% (6~mm). Row 4, noise-weighted L1+TV on the 3~mm grid. Thresholds are display settings and not significance tests.}
+\label{fig:wmaps}
+\end{figure*}
+
+The weights also change the map. With equal weights the largest coefficients lie at noisy voxels at the edge of the mask. The largest GLM coefficient, $-15.2\%$, lies at a voxel with temporal signal-to-noise ratio 3.7, against a median of 65, and 24 of the 27 voxels with $|b_v|\ge5\%$ lie in the outermost layer of the mask, which holds only 22\% of the voxels. Leaving out each scan in turn changes the amplitude of the largest negative and positive coefficients but removes neither of them. Since equal weights apply the same threshold to every voxel, the penalties cannot remove them, so the largest L1+TV coefficient is still $14.9\%$. With weights the L1 threshold grows with $\sigma_v^2$. To measure the effect we compare with a conventional voxelwise analysis in nilearn~\cite{abraham2014} at 3~mm with familywise error control at $p<0.05$, which finds 58 voxels on our grid in lateral temporal cortex, and report for each map the fraction of its 58 strongest voxels in this set. Table~\ref{tab:loc} shows that this fraction rises from 0.19 with equal weights to 0.33 with weighted L1 and 0.67 with weighted L1+TV, slightly above the GLM $t$ map, because the weights remove the noisy edge voxels and TV lets neighbors in auditory cortex support each other. The result changes little with the settings. Over the nine penalty settings $\lambda_1/\alpha\in\{0.025,0.05,0.1\}$ and $\lambda_T/(\alpha h)\in\{0.075,0.15,0.3\}$ the fraction stays between 0.16 and 0.19 with equal weights and between 0.52 and 0.69 with noise weights, it is 0.67 and 0.73 with noise weights on two smaller masks, and on the original 3~mm grid with 68,207 voxels it is 0.19 with equal weights and 0.61 with noise weights. Fig.~\ref{fig:wmaps} shows the maps.
+
+\section{Discussion and Conclusion}\label{sec:disc}
+We return to the five parts of the work listed in the introduction. The noise-weighted problem has a unique solution, and its duality gap bounds the error of any candidate map and serves as a common stopping rule (Proposition~\ref{prop:dual}). The convergence theorem of gradient descent rests on the descent lemma, which fails at the kinks of the L1 and TV terms where the solution lies, and its adaptations are slow, biased or need a proximal map of TV that has no closed form. ADMM and PDHG instead apply a closed-form proximal map to each non-smooth term, and their convergence proofs keep the telescoping template of gradient descent but replace the descent lemma by the monotonicity of the subdifferential, which gives last-iterate residuals of order $1/\sqrt N$ for ADMM (Theorem~\ref{thm:admm}) and an $O(1/N)$ averaged bound for PDHG (Theorem~\ref{thm:pdhg}). The Jacobian of Proposition~\ref{prop:jac} predicts the observed linear rate of ADMM to within 12\%. In the experiments both methods reach a relative error of $10^{-6}$ within 500 iterations, which none of nine gradient-type runs reaches within 20,000, and on the auditory data the noise weights move the strongest effects from noisy edge voxels to auditory cortex at the cost of about 1.8 times as many iterations.
+
+These conclusions have limits. The local rate is a tested prediction and not a theorem for our problem, the gradient comparison uses one small problem, and we did not measure run times. The data come from one subject, and the reference map comes from a standard analysis of the same data, so it measures agreement with common practice rather than recovery of a known truth.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

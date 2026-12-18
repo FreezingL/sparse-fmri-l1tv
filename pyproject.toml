@@ -1,0 +1,48 @@
+[project]
+name = "sparse-fmri-weighted"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "nibabel>=5.5.0",
+    "nilearn>=0.14.1",
+    "numpy>=2.5.5",
+    "scipy>=1.18.1",
+    "simpleitk>=2.5.8",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 100
+# The original project files keep their authors' compact style; reformatting them
+# would bury the few algorithmic edits in noise. New code is fully checked.
+extend-exclude = ["run_pipeline.py", "work", "outputs/math_demo", "outputs/real_demo",
+                  "outputs/figure2_t1", "outputs/figure2_updated", "outputs/quality_audit"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["common", "compare", "metrics", "weights", "run_real", "solvers"]
+
+[tool.mypy]
+strict = true
+mypy_path = ["outputs/noise_weighted"]
+files = ["outputs/noise_weighted", "outputs/gradient_baselines", "tests"]
+
+[[tool.mypy.overrides]]
+# Untyped original modules and third-party packages without stubs.
+module = ["solvers", "run_real", "nilearn.*", "SimpleITK", "pandas", "scipy.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["outputs/noise_weighted", "outputs/math_demo", "outputs/real_demo",
+              "outputs/gradient_baselines"]
