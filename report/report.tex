@@ -5,6 +5,7 @@
 \usepackage{array}
 \usepackage{cite}
 \usepackage{url}
+\usepackage{color}
 \usepackage[hidelinks]{hyperref}
 
 \DeclareMathOperator{\soft}{soft}
@@ -27,11 +28,13 @@
 \begin{document}
 
 \title{Task fMRI Mapping with Noise-Weighted L1 and Total Variation Regularization: ADMM and PDHG}
-\author{Xueting Liu, Jalen Xu, and Yupeng Zhou}
+\newcommand{\projecturl}{https://github.com/FreezingL/sparse-fmri-l1tv}
+\author{Xueting Liu, Jalen Xu, and Yupeng Zhou\\[2pt]
+  \href{\projecturl}{\textcolor{blue}{\underline{\projecturl}}}}
 \maketitle
 
 \begin{abstract}
-The general linear model (GLM) estimates a task fMRI effect map one voxel at a time, and the resulting maps are noisy. Adding L1 and total variation (TV) penalties gives sparse and spatially coherent maps, but it makes the objective non-differentiable and couples all voxels, so the convergence theorem of gradient descent no longer applies and it becomes unclear when to stop an iterative solver. In this report we apply two established splitting methods, ADMM and PDHG, to a noise-weighted L1+TV problem in which each voxel is weighted by the inverse of its noise variance, and we analyze and test them for this problem. We show that the problem has a unique solution and derive a duality gap that bounds the error of any candidate map, which gives both methods a common stopping rule. We explain why gradient descent fails at the kinks of the penalties, prove convergence of both methods with arguments that replace the descent lemma by the monotonicity of the subdifferential, and predict the observed linear rate of ADMM from the Jacobian of its iteration. On a synthetic problem ADMM and PDHG reach a relative error of $10^{-6}$ within 500 iterations, which none of nine gradient-type runs reaches within 20,000, and the predicted rate matches the observed one to within 12\%. On a public auditory dataset both methods compute the same map, and the noise weights raise the fraction of the strongest voxels that fall in a reference map of auditory cortex from 19\% to 67\%, at the cost of about 1.8 times as many iterations.
+The general linear model (GLM) estimates a task fMRI effect map one voxel at a time, and the resulting maps are noisy. Adding L1 and total variation (TV) penalties gives sparse and spatially coherent maps, but it makes the objective non-differentiable and couples all voxels, so the convergence theorem of gradient descent no longer applies and it becomes unclear when to stop an iterative solver. In this report we apply two established splitting methods, ADMM and PDHG, to a noise-weighted L1+TV problem in which each voxel is weighted by the inverse of its noise variance, and we analyze and test them for this problem. We show that the problem has a unique solution and derive a duality gap that bounds the error of any candidate map, which gives both methods a common stopping rule. We explain why gradient descent fails at the kinks of the penalties, prove convergence of both methods with arguments that replace the descent lemma by the monotonicity of the subdifferential, and predict the observed linear rate of ADMM from the Jacobian of its iteration. On a synthetic problem ADMM and PDHG reach a relative error of $10^{-6}$ within 500 iterations, which none of nine gradient-type runs reaches within 20,000, and the predicted rate matches the observed one to within 12\%. On a public auditory dataset both methods compute the same map, and the noise weights raise the fraction of the strongest voxels that fall in a reference map of auditory cortex from 19\% to 67\%, at the cost of about 1.8 times as many iterations. Our code is available at \url{https://github.com/FreezingL/sparse-fmri-l1tv}.
 \end{abstract}
 
 \section{Introduction}
